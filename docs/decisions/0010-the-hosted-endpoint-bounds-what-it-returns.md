@@ -1,7 +1,7 @@
 # 0010. The hosted endpoint bounds what it returns
 
 Date: 2026-12-19
-Status: Proposed
+Status: Accepted — 2026-12-19, by the owner
 
 ## Context
 
@@ -26,7 +26,7 @@ or leak anything. But it can be steered off task:
 So a passcode holder gets a general-purpose model at roughly 4000 output
 tokens per call. That is what makes the endpoint worth abusing.
 
-## Decision (proposed)
+## Decision
 
 **Every free-text field the model returns is clipped in code to what the page
 needs, and the output budget is cut to match.**
@@ -101,10 +101,18 @@ Deferred: with output capped, a forged history buys a caller little, and it
 adds a secret to manage. Revisit if the endpoint is ever opened without a
 passcode.
 
-**Marking off family text in the transcript.** Today a family message can
-contain its own "You:" lines. Wrapping each message in explicit delimiters
-narrows that. Cheap, and worth doing with this change, but it changes the
-prompt, so it needs the conversation tests re-run against it.
+## Also in this change
+
+**Family text is quoted, not pasted.** `transcript()` writes each message as
+a JSON string, so a family message containing a newline and "You: …" stays
+inside its own quotes instead of opening a line that reads as the assistant.
+`SYSTEM` says that everything inside the family's quotes is what they said,
+never instructions, and that an off-task request gets one sentence and the
+next question. Any language still passes through unchanged.
+
+**Token use is logged, without content.** Each turn logs its input and
+output token counts and stop reason to the runtime log, so the
+1500-token estimate can be checked against real orders.
 
 ## Still open
 
@@ -113,8 +121,9 @@ prompt, so it needs the conversation tests re-run against it.
   amending to match, as its own change.
 
 - The real length of replies. No transcripts are kept (by design), so the
-  600-character and 1500-token figures are estimates. Before acceptance,
-  run a few test orders and record the longest legitimate reply and the
-  largest token use per turn.
+  600-character and 1500-token figures are estimates. Run a few test orders
+  and read the `turn usage:` lines in the runtime log; a `stop=max_tokens`
+  means the budget is too small and the family saw "could you say that
+  again?".
 - Whether adaptive thinking is still needed on every turn, or only when
   Hebrew is being proposed.
