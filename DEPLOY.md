@@ -96,12 +96,28 @@ it is a doorstop. Three things keep that bounded:
 - **A short-lived key.** Rotating it every month or two, as above, ends any
   leak you never noticed.
 
-There is **no rate limiting**, so someone with the passcode can call the
-endpoint as fast as they like, and a guessable passcode can be attacked
-without any lockout. Use something unguessable, not a word. Proper limiting
-needs shared state a serverless function does not have — the spending limit
-is what stands in for it, and that is the honest trade for a build with five
-testers.
+**What reaches the prompt is checked on the server.** The browser sends the
+conversation and the draft on every turn. `api/chat.ts` refuses a history
+entry that is not a plain user or assistant turn, and refuses a draft with
+any key the page never sends or any value past its ceiling (`DraftSchema`).
+Without that, the draft was a way around `LIMITS`.
+
+**Rate limiting, in two layers.**
+
+- In the function (`api/_throttle.ts`): after 10 wrong passcodes in 10
+  minutes an address is refused without its guess being checked, and an
+  address past the passcode gets 30 calls per 10 minutes. The passcode is
+  compared in constant time. This state lives in one warm instance's memory,
+  so parallel instances and cold starts each count separately: it stops the
+  naive loop, not a determined caller.
+- At the platform, which is the one that holds: a Vercel Firewall rate-limit
+  rule on `/api/chat`. Project → **Firewall** → **Configure** → **New Rule**:
+  *If* Request Path *equals* `/api/chat`, *Then* **Rate Limit**, fixed window
+  60 seconds, 10 requests, keyed on IP, action Deny. Save, then **Review
+  Changes** → **Publish**. What your plan offers is shown on that screen.
+
+Use a passcode nobody would guess, 20 or more random characters, not a word.
+The spending limit on the key remains the last backstop.
 
 ## Replacing the API key
 

@@ -6,9 +6,12 @@
  * exactly what the tested code decided, not what the model said.
  */
 
+import { createHash, timingSafeEqual } from "node:crypto";
 import type { VercelRequest, VercelResponse } from "@vercel/node";
+import { z } from "zod";
 import { Conversation } from "../src/lib/conversation-claude.js";
 import type { Draft, Message } from "../src/lib/conversation.js";
+import { Throttle, clientAddress } from "./_throttle.js";
 
 /** A shared passcode, so a stray link cannot spend the owner's credit. */
 const PASSCODE = process.env.DIGNITY_PASSCODE ?? "";
@@ -38,6 +41,82 @@ export function tooLarge(history: readonly Message[]): string | null {
   return total > LIMITS.total ? "the conversation is too long" : null;
 }
 
+/**
+ * The only shape a draft may have.
+ *
+ * The draft comes back from the browser on every turn and is written into
+ * the prompt as JSON (`describeDraft`). Unchecked, it was a second way in
+ * around `LIMITS`: any key, any length, straight to the model and the bill.
+ * So it is held to exactly the fields the page and `applyTurn` produce, each
+ * with a ceiling. Unknown keys are refused, not stripped — nothing honest
+ * sends them.
+ *
+ * The ceilings are generous on purpose. Most of these values were written by
+ * the model on an earlier turn and handed back; a cap tighter than what the
+ * model can produce would lock a real family out of their own conversation.
+ * What matters is that the whole draft is bounded to a few kilobytes.
+ */
+const text = (max: number) => z.string().max(max);
+const isoDate = z
+  .string()
+  .regex(/^\d{4}-\d{2}-\d{2}$/)
+  .refine((s) => {
+    const d = new Date(`${s}T00:00:00Z`);
+    return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === s;
+  }, "not a real date");
+
+export const DraftSchema = z
+  .object({
+    englishGiven: text(200),
+    englishSurname: text(200),
+    englishFather: text(200),
+    gender: z.enum(["male", "female"]),
+    hebrewGiven: text(100),
+    hebrewGivenSaid: text(300),
+    hebrewFather: text(100),
+    hebrewFatherSaid: text(300),
+    nameConfirmed: z.boolean(),
+    nameConfirmedFor: text(250),
+    diedOn: isoDate,
+    timeOfDeath: z.enum(["daytime", "after-sunset", "unknown"]),
+    dateWhenUnknown: z.enum(["daytime", "after-sunset"]),
+    extra: z
+      .object({ hebrew: text(100), english: text(2000), pronunciation: text(500) })
+      .strict(),
+  })
+  .partial()
+  .strict();
+
+/** The draft as sent, or null if it is anything other than a draft. */
+export function parseDraft(raw: unknown): Draft | null {
+  const r = DraftSchema.safeParse(raw ?? {});
+  return r.success ? (r.data as Draft) : null;
+}
+
+/** Every history entry must be a turn the page could have produced. */
+export function wellFormed(history: readonly unknown[]): boolean {
+  return history.every(
+    (m) =>
+      typeof m === "object" &&
+      m !== null &&
+      ((m as Message).role === "user" || (m as Message).role === "assistant") &&
+      typeof (m as Message).content === "string",
+  );
+}
+
+/**
+ * Compare in constant time. Hashing first makes both sides the same length,
+ * so neither the content nor the length of the passcode leaks through timing.
+ */
+export function passMatches(given: unknown, expected: string): boolean {
+  if (typeof given !== "string" || !expected) return false;
+  const a = createHash("sha256").update(given).digest();
+  const b = createHash("sha256").update(expected).digest();
+  return timingSafeEqual(a, b);
+}
+
+const throttle = new Throttle();
+
 export default async function handler(req: VercelRequest, res: VercelResponse) {
   if (req.method !== "POST") {
     res.status(405).json({ code: "method_not_allowed", message: "POST only" });
@@ -54,8 +133,18 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     });
     return;
   }
-  if (req.headers["x-dignity-pass"] !== PASSCODE) {
+  const addr = clientAddress(req.headers);
+  if (throttle.lockedOut(addr)) {
+    res.status(429).json({ code: "rate_limited", message: "too many wrong passcodes; try later" });
+    return;
+  }
+  if (!passMatches(req.headers["x-dignity-pass"], PASSCODE)) {
+    throttle.failed(addr);
     res.status(401).json({ code: "not_granted", message: "wrong passcode" });
+    return;
+  }
+  if (!throttle.allowCall(addr)) {
+    res.status(429).json({ code: "rate_limited", message: "too many requests; slow down" });
     return;
   }
   if (!process.env.ANTHROPIC_API_KEY) {
@@ -66,13 +155,20 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     return;
   }
 
-  const body = (req.body ?? {}) as { history?: Message[]; draft?: Draft };
-  const history = Array.isArray(body.history) ? body.history : [];
-  const draft = (body.draft ?? {}) as Draft;
-
+  const body = (req.body ?? {}) as { history?: unknown; draft?: unknown };
+  const history = (Array.isArray(body.history) ? body.history : []) as Message[];
   const oversized = tooLarge(history);
   if (oversized) {
     res.status(413).json({ code: "too_large", message: oversized });
+    return;
+  }
+  if (!wellFormed(history)) {
+    res.status(400).json({ code: "bad_request", message: "malformed history" });
+    return;
+  }
+  const draft = parseDraft(body.draft);
+  if (!draft) {
+    res.status(400).json({ code: "bad_request", message: "malformed draft" });
     return;
   }
 
