@@ -19,6 +19,8 @@ import {
 } from "./conversation.js";
 
 const MODEL = "claude-opus-5";
+/** The output budget per turn. An estimate until measured; see ADR 0010. */
+export const MAX_TOKENS = 1500;
 
 export interface ConversationOptions {
   client?: Anthropic;
@@ -43,7 +45,9 @@ export class Conversation {
   async advance(history: readonly Message[], draft: Draft): Promise<Turn> {
     const res = await this.client.messages.parse({
       model: this.model,
-      max_tokens: 4000,
+      // Thinking and the JSON turn together. A turn needs a short reply and a
+      // few fields; 4000 was room for an essay (ADR 0010).
+      max_tokens: MAX_TOKENS,
       thinking: { type: "adaptive" },
       system: SYSTEM,
       messages: [
@@ -55,6 +59,11 @@ export class Conversation {
       output_config: { format: zodOutputFormat(TurnSchema) },
     });
 
+    // Token counts only, never content: this is how the ADR 0010 estimate
+    // gets checked against real orders, in the project's runtime logs.
+    console.info(
+      `turn usage: in=${res.usage?.input_tokens} out=${res.usage?.output_tokens} stop=${res.stop_reason}`,
+    );
     const parsed = res.parsed_output;
     if (!parsed) {
       return { reply: "Sorry — could you say that again?", draft, rejected: [], ...derive(draft) };

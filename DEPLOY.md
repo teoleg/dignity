@@ -151,6 +151,10 @@ Each answered question is one model call. A whole order is roughly ten, so a
 few cents on Sonnet. If you want to see the spend, the Anthropic console
 shows it per day; the limit you set is the backstop.
 
+Each turn also writes a `turn usage:` line to the project's runtime log with
+its input and output token counts, never the conversation. A
+`stop=max_tokens` there means the per-turn budget (ADR 0010) is too small.
+
 ## Rebuilding after a change
 
 ```bash
